@@ -14,10 +14,14 @@ $references = @('/reference:System.Windows.Forms.dll', '/reference:System.Drawin
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 Write-Host 'Built bin\SaruTask.exe'
 if ($Test) {
-    & $compiler /nologo /utf8output /target:exe /out:bin\SaruTask.Tests.exe /reference:System.Runtime.Serialization.dll src\SearchCatalog.cs src\AppSettings.cs tests\SearchCatalogTests.cs
+    & $compiler /nologo /utf8output /target:exe /out:bin\SaruTask.Tests.exe /reference:System.Runtime.Serialization.dll src\SearchCatalog.cs src\IchoLink.cs src\AppSettings.cs tests\SearchCatalogTests.cs
     if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
     & .\bin\SaruTask.Tests.exe
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
+    & $compiler /nologo /utf8output /target:exe /out:bin\SaruTask.IchoLinkTests.exe src\IchoLink.cs tests\IchoLinkTests.cs
+    if ($LASTEXITCODE -ne 0) { throw 'icho link test compilation failed.' }
+    & .\bin\SaruTask.IchoLinkTests.exe
+    if ($LASTEXITCODE -ne 0) { throw 'icho link tests failed.' }
     & $compiler /nologo /utf8output /target:exe /out:bin\SaruTask.RenameTests.exe src\RenameService.cs tests\RenameServiceTests.cs
     if ($LASTEXITCODE -ne 0) { throw 'Rename test compilation failed.' }
     & .\bin\SaruTask.RenameTests.exe

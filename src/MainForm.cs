@@ -40,6 +40,7 @@ namespace SaruTask
         private SearchEntry renameEntry;
         private string committedRenamePath;
         private string selectAfterScan;
+        internal Action<string> IchoLauncher = url => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
 
         public MainForm(AppSettings initial, bool background, EventWaitHandle showEvent, string warning)
         {
@@ -60,7 +61,7 @@ namespace SaruTask
             options.Controls.Add(scope, 0, 0); options.Controls.Add(recursive, 1, 0); shell.Controls.Add(options, 0, 1);
             results.Dock = DockStyle.Fill; results.AccessibleName = "検索結果";
             results.Columns.Add("Name", "名前"); results.Columns.Add("Kind", "種類"); results.Columns.Add("Parent", "フォルダ"); results.Columns.Add("Modified", "更新日時");
-            int[] widths = { 370, 95, 370, 145 };
+            int[] widths = { 370, 95, 310, 145 };
             for (int i = 0; i < widths.Length; i++) { results.Columns[i].Width = widths[i]; results.Columns[i].SortMode = DataGridViewColumnSortMode.Programmatic; results.Columns[i].ReadOnly = i != 0; }
             results.CellBeginEdit += delegate(object sender, DataGridViewCellCancelEventArgs e) { if (!renaming || e.ColumnIndex != 0) e.Cancel = true; };
             results.CellValidating += ValidateRename;
@@ -68,21 +69,40 @@ namespace SaruTask
             results.CommitRename = delegate { return TryCommitRename(results.EditingControl == null ? renameEntry.Name : results.EditingControl.Text); };
             results.CancelRename = CancelRenameSelected;
             results.Columns[0].DefaultCellStyle.Padding = new Padding(24, 0, 0, 0);
-            entryIcons = new[] { DrawEntryIcon(true), DrawEntryIcon(false) };
+            entryIcons = new[] { DrawEntryIcon(true), DrawEntryIcon(false), DrawIchoIcon() };
             results.CellPainting += delegate(object sender, DataGridViewCellPaintingEventArgs e) {
                 if (exiting || e.RowIndex < 0 || e.RowIndex >= results.Rows.Count || e.ColumnIndex != 0) return;
                 var entry = results.Rows[e.RowIndex].Tag as SearchEntry;
                 if (entry == null) return;
                 e.Paint(e.ClipBounds, e.PaintParts);
-                e.Graphics.DrawImage(entryIcons[entry.IsDirectory ? 0 : 1], e.CellBounds.Left + 3, e.CellBounds.Top + (e.CellBounds.Height - 20) / 2, 20, 20);
+                e.Graphics.DrawImage(entryIcons[entry.IsIcho ? 2 : entry.IsDirectory ? 0 : 1], e.CellBounds.Left + 3, e.CellBounds.Top + (e.CellBounds.Height - 20) / 2, 20, 20);
                 e.Handled = true;
             };
-            results.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) OpenSelected(false); }; results.KeyDown += ResultsKeyDown;
+            results.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs e) {
+                if (e.RowIndex >= 0)
+                {
+                    results.CurrentCell = results.Rows[e.RowIndex].Cells[0];
+                    OpenSelected(false);
+                }
+            }; results.KeyDown += ResultsKeyDown;
             results.CellMouseDown += delegate(object sender, DataGridViewCellMouseEventArgs e) { if (e.Button == MouseButtons.Right && e.RowIndex >= 0) results.CurrentCell = results.Rows[e.RowIndex].Cells[0]; };
             results.ColumnHeaderMouseClick += delegate(object sender, DataGridViewCellMouseEventArgs e) { if (sortColumn == e.ColumnIndex) descending = !descending; else { sortColumn = e.ColumnIndex; descending = false; } Filter(); };
-            var menu = new ContextMenuStrip(); menu.Items.Add("開く", null, delegate { OpenSelected(false); }); menu.Items.Add("保存場所を開く", null, delegate { OpenSelected(true); });
-            menu.Items.Add(new ToolStripMenuItem("名前の変更", null, delegate { BeginRenameSelected(); }) { ShortcutKeyDisplayString = "F2" });
-            menu.Items.Add("パスをコピー", null, delegate { CopyPath(); }); results.ContextMenuStrip = menu;
+            var menu = new ContextMenuStrip(); menu.Items.Add("開く", null, delegate { OpenSelected(false); });
+            var reveal = menu.Items.Add("保存場所を開く", null, delegate { OpenSelected(true); });
+            var rename = new ToolStripMenuItem("名前の変更", null, delegate { BeginRenameSelected(); }) { ShortcutKeyDisplayString = "F2" };
+            menu.Items.Add(rename);
+            menu.Items.Add("パスをコピー", null, delegate { CopyPath(); });
+            menu.Items.Add(new ToolStripSeparator());
+            var openIcho = menu.Items.Add("ichoで開く", null, delegate { OpenSelectedIcho(); });
+            ((ToolStripMenuItem)openIcho).ShortcutKeyDisplayString = "Alt+Enter";
+            var copyIcho = menu.Items.Add("ichoのリンクをコピー", null, delegate { CopyIchoUrl(); });
+            menu.Opening += delegate {
+                var selectedEntry = results.CurrentRow == null ? null : results.CurrentRow.Tag as SearchEntry;
+                rename.Enabled = !renaming && selectedEntry != null && !selectedEntry.IsIcho;
+                reveal.Text = selectedEntry != null && selectedEntry.IsIcho ? "元のMarkdownの保存場所を開く" : "保存場所を開く";
+                openIcho.Enabled = copyIcho.Enabled = !renaming && SelectedIchoUrl() != null;
+            };
+            results.ContextMenuStrip = menu;
             var resultPanel = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
             resultPanel.Controls.Add(results);
             empty.Text = "検索対象を読み込んでいます…"; empty.TextAlign = ContentAlignment.MiddleCenter; empty.BackColor = Color.White;
@@ -178,27 +198,28 @@ namespace SaruTask
         private void Filter()
         {
             if (renaming) return;
-            string selected = selectAfterScan ?? (results.CurrentRow == null ? null : ((SearchEntry)results.CurrentRow.Tag).FullPath);
+            string selected = selectAfterScan ?? (results.CurrentRow == null ? null : ((SearchEntry)results.CurrentRow.Tag).Identity);
             selectAfterScan = null;
             int topIndex = results.FirstDisplayedScrollingRowIndex;
-            string top = topIndex < 0 ? null : ((SearchEntry)results.Rows[topIndex].Tag).FullPath;
+            string top = topIndex < 0 ? null : ((SearchEntry)results.Rows[topIndex].Tag).Identity;
             var tokens = SearchCatalog.Tokens(search.Text);
             IEnumerable<SearchEntry> filtered = catalog.Where(entry => SearchCatalog.Matches(entry, tokens));
-            Func<SearchEntry, string> key = entry => sortColumn == 1 ? (entry.IsDirectory ? "0" : "1") : sortColumn == 2 ? entry.Parent : entry.Name;
+            Func<SearchEntry, string> key = entry => sortColumn == 1 ? (entry.IsDirectory ? "0" : entry.IsIcho ? "2" : "1") : sortColumn == 2 ? EntryLocation(entry) : entry.Name;
             IOrderedEnumerable<SearchEntry> ordered;
             if (sortColumn == 3) ordered = descending ? filtered.OrderByDescending(x => x.Modified) : filtered.OrderBy(x => x.Modified);
             else ordered = descending ? filtered.OrderByDescending(key, StringComparer.CurrentCultureIgnoreCase) : filtered.OrderBy(key, StringComparer.CurrentCultureIgnoreCase);
-            var visible = ordered.ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(x => x.FullPath, StringComparer.OrdinalIgnoreCase).ToList();
+            var visible = ordered.ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(x => x.Identity, StringComparer.OrdinalIgnoreCase).ToList();
             results.SuspendLayout(); results.Rows.Clear();
             var rows = new List<DataGridViewRow>();
             int selectedIndex = -1, restoredTop = -1;
             foreach (var entry in visible)
             {
                 var row = new DataGridViewRow { Tag = entry };
-                row.CreateCells(results, entry.Name, entry.IsDirectory ? "フォルダ" : "Markdown", entry.Parent, entry.Modified.ToString("yyyy/MM/dd HH:mm"));
-                foreach (DataGridViewCell cell in row.Cells) cell.ToolTipText = entry.FullPath;
-                if (entry.FullPath == selected) selectedIndex = rows.Count;
-                if (entry.FullPath == top) restoredTop = rows.Count;
+                row.CreateCells(results, entry.Name, entry.Kind, EntryLocation(entry), entry.Modified.ToString("yyyy/MM/dd HH:mm"));
+                foreach (DataGridViewCell cell in row.Cells) cell.ToolTipText = entry.TargetPath;
+                if (entry.IsIcho) row.Cells[3].ToolTipText = "元のMarkdownの更新日時";
+                if (entry.Identity == selected) selectedIndex = rows.Count;
+                if (entry.Identity == top) restoredTop = rows.Count;
                 rows.Add(row);
             }
             results.Rows.AddRange(rows.ToArray());
@@ -210,21 +231,23 @@ namespace SaruTask
             UpdateSummary();
         }
 
+        private static string EntryLocation(SearchEntry entry) { return entry.IsIcho ? entry.IchoUrl : entry.Parent; }
+
         private bool CatalogChanged(List<SearchEntry> updated)
         {
             if (catalog.Count != updated.Count) return true;
-            var old = catalog.ToDictionary(x => x.FullPath, StringComparer.OrdinalIgnoreCase);
+            var old = catalog.ToDictionary(x => x.Identity, StringComparer.OrdinalIgnoreCase);
             foreach (var entry in updated)
             {
                 SearchEntry previous;
-                if (!old.TryGetValue(entry.FullPath, out previous) || previous.FullPath != entry.FullPath || previous.Modified != entry.Modified || previous.IsDirectory != entry.IsDirectory) return true;
+                if (!old.TryGetValue(entry.Identity, out previous) || previous.FullPath != entry.FullPath || previous.Modified != entry.Modified || previous.IsDirectory != entry.IsDirectory || previous.IchoUrl != entry.IchoUrl) return true;
             }
             return false;
         }
 
         private void UpdateScope()
         {
-            scope.Text = settings.Roots.Count + "か所  ·  フォルダ / Markdown  ·  " + (recursive.Checked ? "サブフォルダを含む" : "直下のみ");
+            scope.Text = settings.Roots.Count + "か所  ·  フォルダ / Markdown / icho  ·  " + (recursive.Checked ? "サブフォルダを含む" : "直下のみ");
             tips.SetToolTip(scope, string.Join(Environment.NewLine, settings.Roots));
         }
 
@@ -259,19 +282,19 @@ namespace SaruTask
         private void SearchKeyDown(object sender, KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Down && results.Rows.Count > 0) { results.Focus(); if (results.CurrentCell == null) results.CurrentCell = results.Rows[0].Cells[0]; e.SuppressKeyPress = true; }
-            if (e.KeyCode == Keys.Enter) { OpenSelected(e.Control); e.SuppressKeyPress = true; }
+            if (e.KeyCode == Keys.Enter) { if (e.Alt) OpenSelectedIcho(); else OpenSelected(e.Control); e.SuppressKeyPress = true; }
         }
         private void ResultsKeyDown(object sender, KeyEventArgs e)
         {
             if (renaming) return;
-            if (e.KeyCode == Keys.Enter) { OpenSelected(e.Control); e.SuppressKeyPress = true; }
+            if (e.KeyCode == Keys.Enter) { if (e.Alt) OpenSelectedIcho(); else OpenSelected(e.Control); e.SuppressKeyPress = true; }
             if (e.Control && e.KeyCode == Keys.C) { CopyPath(); e.SuppressKeyPress = true; }
         }
         private void BeginRenameSelected()
         {
             if (renaming || results.CurrentRow == null) return;
             renameEntry = results.CurrentRow.Tag as SearchEntry;
-            if (renameEntry == null) return;
+            if (renameEntry == null || renameEntry.IsIcho) { renameEntry = null; return; }
             committedRenamePath = null;
             renaming = true;
             debounce.Stop();
@@ -321,7 +344,7 @@ namespace SaruTask
                 renameEntry.FullPath = committedRenamePath;
                 renameEntry.Name = Path.GetFileName(committedRenamePath);
                 renameEntry.SearchName = SearchCatalog.Normalize(renameEntry.Name);
-                selectAfterScan = committedRenamePath;
+                selectAfterScan = renameEntry.Identity;
             }
             renaming = false; renameEntry = null; committedRenamePath = null;
             debounce.Stop();
@@ -339,6 +362,7 @@ namespace SaruTask
         {
             if (renaming || results.CurrentRow == null) return;
             var entry = (SearchEntry)results.CurrentRow.Tag;
+            if (entry.IsIcho && !location) { OpenSelectedIcho(); return; }
             try
             {
                 if (location) Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + entry.FullPath + "\"") { UseShellExecute = true });
@@ -349,7 +373,28 @@ namespace SaruTask
         private void CopyPath()
         {
             if (results.CurrentRow == null) return;
-            try { Clipboard.SetText(((SearchEntry)results.CurrentRow.Tag).FullPath); }
+            try { Clipboard.SetText(((SearchEntry)results.CurrentRow.Tag).TargetPath); }
+            catch (Exception ex) { MessageBox.Show(this, "コピーできませんでした。\n" + ex.Message); }
+        }
+        private string SelectedIchoUrl()
+        {
+            var entry = results.CurrentRow == null ? null : results.CurrentRow.Tag as SearchEntry;
+            return entry == null ? null : entry.IchoUrl;
+        }
+        private void OpenSelectedIcho()
+        {
+            if (renaming) return;
+            string url = SelectedIchoUrl();
+            if (url == null) return;
+            try { IchoLauncher(url); }
+            catch (Exception ex) { MessageBox.Show(this, "ichoを開けませんでした。\n" + ex.Message, "SaruTask", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        }
+        private void CopyIchoUrl()
+        {
+            if (renaming) return;
+            string url = SelectedIchoUrl();
+            if (url == null) return;
+            try { Clipboard.SetText(url); }
             catch (Exception ex) { MessageBox.Show(this, "コピーできませんでした。\n" + ex.Message); }
         }
         private void Configure()
@@ -405,6 +450,21 @@ namespace SaruTask
             {
                 if (folder) { using (var brush = new SolidBrush(Color.FromArgb(226, 169, 54))) { g.FillRectangle(brush, 2, 4, 7, 3); g.FillRectangle(brush, 2, 6, 16, 11); } }
                 else { using (var brush = new SolidBrush(Color.FromArgb(71, 119, 181))) g.FillRectangle(brush, 4, 2, 12, 16); using (var font = new Font("Segoe UI", 8, FontStyle.Bold)) g.DrawString("M", font, Brushes.White, 4, 4); }
+            }
+            return bitmap;
+        }
+
+        private static Bitmap DrawIchoIcon()
+        {
+            var bitmap = new Bitmap(20, 20);
+            using (var g = Graphics.FromImage(bitmap))
+            using (var brush = new SolidBrush(Color.FromArgb(31, 132, 117)))
+            using (var pen = new Pen(Color.White, 1))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.FillEllipse(brush, 2, 2, 16, 16);
+                g.DrawEllipse(pen, 6, 3, 8, 14);
+                g.DrawLine(pen, 3, 10, 17, 10);
             }
             return bitmap;
         }

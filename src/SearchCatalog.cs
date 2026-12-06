@@ -9,9 +9,13 @@ namespace SaruTask
 {
     public sealed class SearchEntry
     {
-        public string Name, FullPath, Parent, SearchName;
-        public bool IsDirectory;
+        public string Name, FullPath, Parent, SearchName, IchoUrl;
+        public bool IsDirectory, IsIcho;
         public DateTime Modified;
+        // Generated links retain the source Markdown path for revealing its location.
+        public string Identity { get { return (IsIcho ? "icho:" : "local:") + FullPath; } }
+        public string Kind { get { return IsIcho ? "icho" : IsDirectory ? "フォルダ" : "Markdown"; } }
+        public string TargetPath { get { return IsIcho ? IchoUrl : FullPath; } }
     }
 
     public sealed class ScanResult
@@ -57,8 +61,24 @@ namespace SaruTask
                                 if (!isDirectory && !extension.Equals(".md", StringComparison.OrdinalIgnoreCase) && !extension.Equals(".markdown", StringComparison.OrdinalIgnoreCase)) continue;
                                 if (!entries.Add(path)) continue;
                                 string name = Path.GetFileName(path);
-                                result.Entries.Add(new SearchEntry { Name = name, SearchName = Normalize(name), FullPath = path,
-                                    Parent = directory, IsDirectory = isDirectory, Modified = File.GetLastWriteTime(path) });
+                                var entry = new SearchEntry { Name = name, SearchName = Normalize(name), FullPath = path,
+                                    Parent = directory, IsDirectory = isDirectory, Modified = File.GetLastWriteTime(path) };
+                                result.Entries.Add(entry);
+                                if (!isDirectory)
+                                {
+                                    try
+                                    {
+                                        entry.IchoUrl = IchoLink.FromMarkdown(path, cancellation);
+                                        if (entry.IchoUrl != null)
+                                        {
+                                            string linkName = Path.GetFileNameWithoutExtension(name);
+                                            result.Entries.Add(new SearchEntry { Name = linkName, SearchName = Normalize(linkName),
+                                                FullPath = path, Parent = directory, IsIcho = true, IchoUrl = entry.IchoUrl, Modified = entry.Modified });
+                                        }
+                                    }
+                                    catch (OperationCanceledException) { throw; }
+                                    catch (Exception ex) { result.Warnings.Add(path + " (ichoリンク): " + ex.Message); }
+                                }
                             }
                             catch (OperationCanceledException) { throw; }
                             catch (Exception ex) { result.Warnings.Add(path + ": " + ex.Message); }

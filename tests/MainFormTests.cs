@@ -12,6 +12,28 @@ internal static class MainFormTests
     private static T Field<T>(object owner, string name) { return (T)owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(owner); }
     private static void PressFormKey(Form form, Keys key) { typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { new KeyEventArgs(key) }); }
     private static void PressEditorKey(DataGridView grid, Keys key) { grid.GetType().GetMethod("ProcessDialogKey", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(grid, new object[] { key }); }
+    private static KeyEventArgs PressControlKey(Control control, Keys key)
+    {
+        var args = new KeyEventArgs(key);
+        typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(control, new object[] { args });
+        return args;
+    }
+    private static void DoubleClickCurrent(DataGridView grid)
+    {
+        typeof(DataGridView).GetMethod("OnCellDoubleClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(grid,
+            new object[] { new DataGridViewCellEventArgs(0, grid.CurrentRow.Index) });
+    }
+    private static DataGridViewRow IchoRow(DataGridView grid) { return System.Linq.Enumerable.Single(System.Linq.Enumerable.Cast<DataGridViewRow>(grid.Rows), row => ((SearchEntry)row.Tag).IsIcho); }
+    private static DataGridViewRow MarkdownRow(DataGridView grid, string path) { return System.Linq.Enumerable.Single(System.Linq.Enumerable.Cast<DataGridViewRow>(grid.Rows), row => !((SearchEntry)row.Tag).IsIcho && ((SearchEntry)row.Tag).FullPath == path); }
+    private static void RefreshContextMenu(DataGridView grid)
+    {
+        typeof(ToolStripDropDown).GetMethod("OnOpening", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(grid.ContextMenuStrip,
+            new object[] { new System.ComponentModel.CancelEventArgs() });
+    }
+    private static ToolStripItem MenuItem(DataGridView grid, string text)
+    {
+        return System.Linq.Enumerable.Single(System.Linq.Enumerable.Cast<ToolStripItem>(grid.ContextMenuStrip.Items), x => x.Text == text);
+    }
     private static bool HasAccessibleValue(AccessibleObject node, string value, int depth)
     {
         if (node.Value == value) return true;
@@ -109,6 +131,89 @@ internal static class MainFormTests
                 empty.Show(); Until(() => Field<bool>(empty, "hasScanned"));
                 Check(Field<Label>(empty, "empty").Text.Contains("ありません"), "empty initial scan leaves loading state");
                 Check(Field<Label>(empty, "summary").Text.Contains("読み取りエラー"), "missing root is visible in status");
+            }
+            string linkRoot = Path.Combine(temp, "icho-fixture");
+            Directory.CreateDirectory(Path.Combine(linkRoot, "2026-900_資料フォルダ"));
+            string linkedMarkdown = Path.Combine(linkRoot, "2026-004_専攻長_旧長谷川研後任人事検討.md");
+            File.WriteAllText(linkedMarkdown, "---\nmaterials_folder: 2026-004_旧長谷川研後任人事検討\n---\n# 案件\n");
+            File.WriteAllText(Path.Combine(linkRoot, "metadataなし.md"), "# 通常のメモ\n");
+            using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset))
+            using (var form = new MainForm(new AppSettings { Roots = new System.Collections.Generic.List<string> { linkRoot } }, true, signal, null))
+            {
+                string openedUrl = null;
+                int openCount = 0;
+                form.IchoLauncher = url => { openedUrl = url; openCount++; };
+                form.Show();
+                var list = Field<DataGridView>(form, "results");
+                var search = Field<TextBox>(form, "search");
+                Until(() => list.Rows.Count == 4 && !Field<bool>(form, "scanning"));
+                Check(list.Columns.Count == 4 && !list.Columns.Contains("Icho"), "icho links are independent results without an extra column");
+                search.Text = "2026-004";
+                string pathPrefix = "/personal/u067239a_icho2_osaka-u_ac_jp/Documents/!学内業務/2026年度/";
+                string suffix = "&viewid=3826c9b0-7af4-49f7-b110-779ec85ff3f8";
+                string expectedUrl = "https://icho2-my.sharepoint.com/my?id=" + Uri.EscapeDataString(pathPrefix + "2026-004_旧長谷川研後任人事検討") + suffix;
+                Check(list.Rows.Count == 2 && Convert.ToString(IchoRow(list).Cells["Kind"].Value) == "icho" && Convert.ToString(MarkdownRow(list, linkedMarkdown).Cells["Kind"].Value) == "Markdown",
+                    "search finds both the original Markdown and its separate icho result");
+                Check(Convert.ToString(IchoRow(list).Cells["Name"].Value) == Path.GetFileNameWithoutExtension(linkedMarkdown) && IchoRow(list).Cells["Name"].ToolTipText == expectedUrl,
+                    "icho result displays the task name and its generated URL tooltip");
+                Check(((SearchEntry)IchoRow(list).Tag).Identity != ((SearchEntry)MarkdownRow(list, linkedMarkdown).Tag).Identity && ((SearchEntry)IchoRow(list).Tag).TargetPath == expectedUrl,
+                    "icho and Markdown results have distinct identities and link targets");
+                list.CurrentCell = IchoRow(list).Cells[0];
+                var searchKey = PressControlKey(search, Keys.Enter);
+                Check(openCount == 1 && openedUrl == expectedUrl && searchKey.SuppressKeyPress, "Enter in search opens the selected icho result");
+                var resultKey = PressControlKey(list, Keys.Enter);
+                Check(openCount == 2 && openedUrl == expectedUrl && resultKey.SuppressKeyPress, "Enter in results opens the selected icho result");
+                DoubleClickCurrent(list);
+                Check(openCount == 3 && openedUrl == expectedUrl, "double-clicking the icho result opens its URL");
+                RefreshContextMenu(list);
+                MenuItem(list, "開く").PerformClick();
+                Check(openCount == 4 && openedUrl == expectedUrl, "standard Open context action opens the icho result");
+                Check(!MenuItem(list, "名前の変更").Enabled, "rename context action is disabled for generated icho results");
+                PressFormKey(form, Keys.F2);
+                Check(!list.IsCurrentCellInEditMode && File.Exists(linkedMarkdown), "F2 on an icho result does not rename the source Markdown");
+                PressFormKey(form, Keys.F5);
+                Until(() => !Field<bool>(form, "scanning"));
+                Check(list.Rows.Count == 2 && ((SearchEntry)list.CurrentRow.Tag).IsIcho && Field<System.Collections.Generic.List<string>>(form, "warnings").Count == 0,
+                    "unchanged rescan preserves the selected icho result without duplicate-path errors");
+                list.CurrentCell = MarkdownRow(list, linkedMarkdown).Cells[0];
+                RefreshContextMenu(list);
+                Check(MenuItem(list, "名前の変更").Enabled, "source Markdown remains renameable");
+                PressFormKey(form, Keys.F2);
+                Check(list.IsCurrentCellInEditMode, "F2 still edits the original Markdown result");
+                PressEditorKey(list, Keys.Escape);
+                // Cancelling rename queues its refresh; start that work before waiting
+                // so the subsequent file rewrite cannot overlap the old scan.
+                Application.DoEvents();
+                Until(() => !Field<bool>(form, "scanning"));
+                list.CurrentCell = IchoRow(list).Cells[0];
+                PressControlKey(search, Keys.Alt | Keys.Enter);
+                Check(openCount == 5 && openedUrl == expectedUrl, "Alt+Enter remains available for the icho result");
+                DateTime originalModified = File.GetLastWriteTime(linkedMarkdown);
+                File.WriteAllText(linkedMarkdown, "---\nmaterials_folder: 2026-004_旧長谷川研後任人事検討/追加 資料\n---\n# 案件\n");
+                File.SetLastWriteTime(linkedMarkdown, originalModified);
+                string updatedUrl = "https://icho2-my.sharepoint.com/my?id=" + Uri.EscapeDataString(pathPrefix + "2026-004_旧長谷川研後任人事検討/追加 資料") + suffix;
+                Until(() => !Field<bool>(form, "scanning") && list.CurrentRow != null && ((SearchEntry)list.CurrentRow.Tag).IsIcho && ((SearchEntry)list.CurrentRow.Tag).IchoUrl == updatedUrl);
+                Check(((SearchEntry)list.CurrentRow.Tag).Modified == originalModified && list.CurrentRow.Cells["Name"].ToolTipText == updatedUrl && MarkdownRow(list, linkedMarkdown) != null,
+                    "watcher updates the selected icho result with the same timestamp while retaining its Markdown result");
+                PressControlKey(list, Keys.Enter);
+                Check(openCount == 6 && openedUrl == updatedUrl, "opening after a metadata edit uses the refreshed URL");
+                search.Text = "metadataなし";
+                Check(list.Rows.Count == 1 && !((SearchEntry)list.CurrentRow.Tag).IsIcho, "Markdown without folder metadata has no generated icho result");
+                RefreshContextMenu(list);
+                Check(!MenuItem(list, "ichoで開く").Enabled && !MenuItem(list, "ichoのリンクをコピー").Enabled,
+                    "icho context actions are disabled when no link is available");
+                PressControlKey(search, Keys.Alt | Keys.Enter); PressControlKey(list, Keys.Alt | Keys.Enter);
+                Check(openCount == 6, "icho shortcuts do nothing for an unlinked Markdown");
+                search.Text = "資料フォルダ";
+                Check(list.Rows.Count == 1 && ((SearchEntry)list.CurrentRow.Tag).IsDirectory && !((SearchEntry)list.CurrentRow.Tag).IsIcho,
+                    "local directories keep their folder result type");
+                search.Text = "2026-004";
+                list.CurrentCell = IchoRow(list).Cells[0];
+                File.WriteAllText(linkedMarkdown, "---\nmaterials_folder:\n---\n# 案件\n");
+                Until(() => !Field<bool>(form, "scanning") && list.Rows.Count == 1 && list.CurrentRow != null && !((SearchEntry)list.CurrentRow.Tag).IsIcho);
+                PressControlKey(list, Keys.Alt | Keys.Enter);
+                Check(openCount == 6 && ((SearchEntry)list.CurrentRow.Tag).IchoUrl == null && ((SearchEntry)list.CurrentRow.Tag).FullPath == linkedMarkdown,
+                    "removing folder metadata removes the icho result while preserving its source Markdown");
             }
             Console.WriteLine(assertions + " UI assertions passed."); return 0;
         }
