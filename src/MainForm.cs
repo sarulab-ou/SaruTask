@@ -41,6 +41,8 @@ namespace SaruTask
         private string committedRenamePath;
         private string selectAfterScan;
         internal Action<string> IchoLauncher = url => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        internal string WorkingFolderRoot = WorkingFolderService.DefaultRoot;
+        internal Action<string> WorkingFolderLauncher = path => Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
 
         public MainForm(AppSettings initial, bool background, EventWaitHandle showEvent, string warning)
         {
@@ -88,6 +90,8 @@ namespace SaruTask
             results.CellMouseDown += delegate(object sender, DataGridViewCellMouseEventArgs e) { if (e.Button == MouseButtons.Right && e.RowIndex >= 0) results.CurrentCell = results.Rows[e.RowIndex].Cells[0]; };
             results.ColumnHeaderMouseClick += delegate(object sender, DataGridViewCellMouseEventArgs e) { if (sortColumn == e.ColumnIndex) descending = !descending; else { sortColumn = e.ColumnIndex; descending = false; } Filter(); };
             var menu = new ContextMenuStrip(); menu.Items.Add("開く", null, delegate { OpenSelected(false); });
+            var workingFolder = menu.Items.Add("作業フォルダ", null, delegate { OpenWorkingFolder(); });
+            workingFolder.ToolTipText = "対応する作業フォルダを開きます。なければ作成します。";
             var reveal = menu.Items.Add("保存場所を開く", null, delegate { OpenSelected(true); });
             var rename = new ToolStripMenuItem("名前の変更", null, delegate { BeginRenameSelected(); }) { ShortcutKeyDisplayString = "F2" };
             menu.Items.Add(rename);
@@ -98,6 +102,7 @@ namespace SaruTask
             var copyIcho = menu.Items.Add("ichoのリンクをコピー", null, delegate { CopyIchoUrl(); });
             menu.Opening += delegate {
                 var selectedEntry = results.CurrentRow == null ? null : results.CurrentRow.Tag as SearchEntry;
+                workingFolder.Enabled = !renaming && selectedEntry != null;
                 rename.Enabled = !renaming && selectedEntry != null && !selectedEntry.IsIcho;
                 reveal.Text = selectedEntry != null && selectedEntry.IsIcho ? "元のMarkdownの保存場所を開く" : "保存場所を開く";
                 openIcho.Enabled = copyIcho.Enabled = !renaming && SelectedIchoUrl() != null;
@@ -369,6 +374,19 @@ namespace SaruTask
                 else Process.Start(new ProcessStartInfo(entry.FullPath) { UseShellExecute = true });
             }
             catch (Exception ex) { MessageBox.Show(this, "開けませんでした。\n" + ex.Message, "SaruTask", MessageBoxButtons.OK, MessageBoxIcon.Warning); BeginScan(); }
+        }
+        private void OpenWorkingFolder()
+        {
+            if (renaming || results.CurrentRow == null) return;
+            var entry = results.CurrentRow.Tag as SearchEntry;
+            if (entry == null) return;
+            try
+            {
+                string folder = WorkingFolderService.EnsureFolder(entry, WorkingFolderRoot);
+                WorkingFolderLauncher(folder);
+            }
+            catch (Exception ex) { MessageBox.Show(this, "作業フォルダを開けませんでした。\n" + ex.Message, "SaruTask", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            finally { BeginScan(); }
         }
         private void CopyPath()
         {

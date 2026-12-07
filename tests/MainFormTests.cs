@@ -30,6 +30,13 @@ internal static class MainFormTests
         typeof(ToolStripDropDown).GetMethod("OnOpening", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(grid.ContextMenuStrip,
             new object[] { new System.ComponentModel.CancelEventArgs() });
     }
+    private static void OpenAndCloseContextMenu(DataGridView grid)
+    {
+        grid.ContextMenuStrip.Show(grid, new System.Drawing.Point(5, 5));
+        Application.DoEvents();
+        grid.ContextMenuStrip.Close();
+        Application.DoEvents();
+    }
     private static ToolStripItem MenuItem(DataGridView grid, string text)
     {
         return System.Linq.Enumerable.Single(System.Linq.Enumerable.Cast<ToolStripItem>(grid.ContextMenuStrip.Items), x => x.Text == text);
@@ -214,6 +221,74 @@ internal static class MainFormTests
                 PressControlKey(list, Keys.Alt | Keys.Enter);
                 Check(openCount == 6 && ((SearchEntry)list.CurrentRow.Tag).IchoUrl == null && ((SearchEntry)list.CurrentRow.Tag).FullPath == linkedMarkdown,
                     "removing folder metadata removes the icho result while preserving its source Markdown");
+            }
+            string workInput = Path.Combine(temp, "working-folder-fixture");
+            string workRoot = Path.Combine(temp, "working-folder-destination");
+            Directory.CreateDirectory(workInput); Directory.CreateDirectory(workRoot);
+            string workMarkdown = Path.Combine(workInput, "2026-093_情シス教務_追加タイトル.md");
+            string newMarkdown = Path.Combine(workInput, "2026-106_スコープ.md");
+            File.WriteAllText(workMarkdown, "---\nmaterials_folder: 2026-093_情シス教務_実作業\n---\n# 案件\n");
+            File.WriteAllText(newMarkdown, "---\nmaterials_folder:\nonedrive_folder:\n---\n# 新規案件\n");
+            using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset))
+            using (var form = new MainForm(new AppSettings { Roots = new System.Collections.Generic.List<string> { workInput, workRoot } }, true, signal, null))
+            {
+                string openedFolder = null;
+                bool existedWhenOpened = false;
+                int openCount = 0;
+                form.WorkingFolderRoot = workRoot;
+                form.WorkingFolderLauncher = path => { openedFolder = path; existedWhenOpened = Directory.Exists(path); openCount++; };
+                form.Show();
+                var list = Field<DataGridView>(form, "results");
+                var search = Field<TextBox>(form, "search");
+                Until(() => list.Rows.Count == 3 && !Field<bool>(form, "scanning"));
+                // Context actions and rename are used on a visible window.
+                // Show its controls before exercising the editor and empty-state lifecycle.
+                form.BringToFrontForSearch();
+                Until(() => !Field<bool>(form, "scanning"));
+                search.Text = "2026-093";
+                list.CurrentCell = MarkdownRow(list, workMarkdown).Cells[0];
+                OpenAndCloseContextMenu(list);
+                string expectedFolder = Path.Combine(workRoot, "2026-093_情シス教務_実作業");
+                Check(MenuItem(list, "作業フォルダ").Enabled && Directory.GetFileSystemEntries(workRoot).Length == 0,
+                    "working-folder context action is available without creating a folder during scan or menu opening");
+                MenuItem(list, "作業フォルダ").PerformClick();
+                Check(openCount == 1 && openedFolder == expectedFolder && existedWhenOpened,
+                    "working-folder action creates the metadata folder before launching it");
+                Until(() => !Field<bool>(form, "scanning") && System.Linq.Enumerable.Any(System.Linq.Enumerable.Cast<DataGridViewRow>(list.Rows), row => ((SearchEntry)row.Tag).IsDirectory && ((SearchEntry)row.Tag).FullPath == expectedFolder));
+                Check(!Directory.Exists(Path.Combine(workRoot, Path.GetFileNameWithoutExtension(workMarkdown))),
+                    "working-folder action avoids creating a duplicate using the longer Markdown filename");
+                string sentinel = Path.Combine(expectedFolder, "keep.txt");
+                File.WriteAllText(sentinel, "preserved");
+                list.CurrentCell = MarkdownRow(list, workMarkdown).Cells[0];
+                OpenAndCloseContextMenu(list); MenuItem(list, "作業フォルダ").PerformClick();
+                Until(() => !Field<bool>(form, "scanning"));
+                Check(openCount == 2 && openedFolder == expectedFolder && File.ReadAllText(sentinel) == "preserved" && Directory.GetDirectories(workRoot).Length == 1,
+                    "repeated working-folder action reopens the existing directory and preserves its contents");
+                list.CurrentCell = IchoRow(list).Cells[0];
+                OpenAndCloseContextMenu(list); MenuItem(list, "作業フォルダ").PerformClick();
+                Until(() => !Field<bool>(form, "scanning"));
+                Check(openCount == 3 && openedFolder == expectedFolder && existedWhenOpened,
+                    "icho result opens the same working folder as its source Markdown");
+                list.CurrentCell = System.Linq.Enumerable.Single(System.Linq.Enumerable.Cast<DataGridViewRow>(list.Rows), row => ((SearchEntry)row.Tag).IsDirectory && ((SearchEntry)row.Tag).FullPath == expectedFolder).Cells[0];
+                OpenAndCloseContextMenu(list); MenuItem(list, "作業フォルダ").PerformClick();
+                Until(() => !Field<bool>(form, "scanning"));
+                Check(openCount == 4 && openedFolder == expectedFolder && Directory.GetDirectories(expectedFolder).Length == 0,
+                    "local working-folder result opens itself without creating a nested duplicate");
+                search.Text = "2026-106";
+                list.CurrentCell = MarkdownRow(list, newMarkdown).Cells[0];
+                PressFormKey(form, Keys.F2); RefreshContextMenu(list);
+                Check(!MenuItem(list, "作業フォルダ").Enabled, "working-folder action is disabled during rename");
+                PressEditorKey(list, Keys.Escape); Application.DoEvents();
+                Until(() => !Field<bool>(form, "scanning"));
+                OpenAndCloseContextMenu(list); MenuItem(list, "作業フォルダ").PerformClick();
+                string fallbackFolder = Path.Combine(workRoot, "2026-106_スコープ");
+                Check(openCount == 5 && openedFolder == fallbackFolder && existedWhenOpened,
+                    "Markdown without folder metadata creates and opens a folder using its filename stem");
+                Until(() => !Field<bool>(form, "scanning"));
+                search.Text = "zz-no-working-folder-match";
+                OpenAndCloseContextMenu(list);
+                Check(list.Rows.Count == 0 && !MenuItem(list, "作業フォルダ").Enabled,
+                    "working-folder action is disabled without a selected result");
             }
             Console.WriteLine(assertions + " UI assertions passed."); return 0;
         }

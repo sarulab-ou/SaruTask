@@ -22,6 +22,10 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw 'icho link test compilation failed.' }
     & .\bin\SaruTask.IchoLinkTests.exe
     if ($LASTEXITCODE -ne 0) { throw 'icho link tests failed.' }
+    & $compiler /nologo /utf8output /target:exe /out:bin\SaruTask.WorkingFolderTests.exe src\WorkingFolderService.cs src\IchoLink.cs src\SearchCatalog.cs tests\WorkingFolderTests.cs
+    if ($LASTEXITCODE -ne 0) { throw 'Working folder test compilation failed.' }
+    & .\bin\SaruTask.WorkingFolderTests.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Working folder tests failed.' }
     & $compiler /nologo /utf8output /target:exe /out:bin\SaruTask.RenameTests.exe src\RenameService.cs tests\RenameServiceTests.cs
     if ($LASTEXITCODE -ne 0) { throw 'Rename test compilation failed.' }
     & .\bin\SaruTask.RenameTests.exe
